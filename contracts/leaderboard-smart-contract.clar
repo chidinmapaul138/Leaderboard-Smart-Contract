@@ -4,6 +4,14 @@
 (define-constant ERR_INVALID_LIMIT (err u103))
 (define-constant ERR_INVALID_OFFSET (err u104))
 (define-constant ERR_GAME_NOT_FOUND (err u105))
+(define-constant ERR_ACHIEVEMENT_NOT_FOUND (err u106))
+
+(define-constant ACHIEVEMENT_FIRST_SCORE u1)
+(define-constant ACHIEVEMENT_SCORE_100 u2)
+(define-constant ACHIEVEMENT_SCORE_1000 u3)
+(define-constant ACHIEVEMENT_VETERAN u4)
+(define-constant ACHIEVEMENT_CHAMPION u5)
+(define-constant ACHIEVEMENT_PROLIFIC u6)
 
 (define-constant CONTRACT_OWNER tx-sender)
 (define-constant MAX_LEADERBOARD_SIZE u50)
@@ -54,6 +62,19 @@
 
 (define-map game-player-count
     { game-id: uint }
+    { count: uint }
+)
+
+(define-map player-achievements
+    { player-id: uint, achievement-id: uint }
+    {
+        earned-at: uint,
+        value: uint
+    }
+)
+
+(define-map achievement-holders
+    { achievement-id: uint }
     { count: uint }
 )
 
@@ -192,10 +213,55 @@
                         )
                         true
                     )
+                    (unwrap-panic (check-and-award-achievements player-id score))
                     (ok true)
                 )
             )
         )
+    )
+)
+
+(define-private (check-and-award-achievements (player-id uint) (score uint))
+    (let
+        (
+            (player-info (unwrap! (map-get? players { player-id: player-id }) (ok false)))
+            (total-score (get total-score player-info))
+            (games-played (get games-played player-info))
+        )
+        (begin
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_FIRST_SCORE u1 (> games-played u0)))
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_SCORE_100 u100 (>= score u100)))
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_SCORE_1000 u1000 (>= score u1000)))
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_VETERAN u10 (>= games-played u10)))
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_CHAMPION u5000 (>= total-score u5000)))
+            (unwrap-panic (award-achievement-if-eligible player-id ACHIEVEMENT_PROLIFIC u25 (>= games-played u25)))
+            (ok true)
+        )
+    )
+)
+
+(define-private (award-achievement-if-eligible (player-id uint) (achievement-id uint) (threshold uint) (condition bool))
+    (if (and condition (is-none (map-get? player-achievements { player-id: player-id, achievement-id: achievement-id })))
+        (begin
+            (map-set player-achievements
+                { player-id: player-id, achievement-id: achievement-id }
+                {
+                    earned-at: (get-block-height),
+                    value: threshold
+                }
+            )
+            (let
+                (
+                    (current-holders (default-to { count: u0 } (map-get? achievement-holders { achievement-id: achievement-id })))
+                )
+                (map-set achievement-holders
+                    { achievement-id: achievement-id }
+                    { count: (+ (get count current-holders) u1) }
+                )
+            )
+            (ok true)
+        )
+        (ok false)
     )
 )
 
@@ -465,4 +531,76 @@
         )
         ERR_PLAYER_NOT_FOUND
     )
+)
+
+(define-read-only (get-player-achievement (player-id uint) (achievement-id uint))
+    (map-get? player-achievements { player-id: player-id, achievement-id: achievement-id })
+)
+
+(define-read-only (get-player-achievements (player-id uint))
+    (begin
+        (asserts! (is-some (map-get? players { player-id: player-id })) ERR_PLAYER_NOT_FOUND)
+        (ok (list
+            (get-player-achievement player-id ACHIEVEMENT_FIRST_SCORE)
+            (get-player-achievement player-id ACHIEVEMENT_SCORE_100)
+            (get-player-achievement player-id ACHIEVEMENT_SCORE_1000)
+            (get-player-achievement player-id ACHIEVEMENT_VETERAN)
+            (get-player-achievement player-id ACHIEVEMENT_CHAMPION)
+            (get-player-achievement player-id ACHIEVEMENT_PROLIFIC)
+        ))
+    )
+)
+
+(define-read-only (get-achievement-holders-count (achievement-id uint))
+    (match (map-get? achievement-holders { achievement-id: achievement-id })
+        holders-info (ok (get count holders-info))
+        (ok u0)
+    )
+)
+
+(define-read-only (get-achievement-rarity (achievement-id uint))
+    (let
+        (
+            (holders-count (unwrap! (get-achievement-holders-count achievement-id) (ok u0)))
+            (total-players (get-total-players))
+        )
+        (if (> total-players u0)
+            (ok (/ (* holders-count u100) total-players))
+            (ok u0)
+        )
+    )
+)
+
+(define-read-only (has-player-achievement (player-id uint) (achievement-id uint))
+    (is-some (map-get? player-achievements { player-id: player-id, achievement-id: achievement-id }))
+)
+
+(define-read-only (get-player-achievement-count (player-id uint))
+    (begin
+        (asserts! (is-some (map-get? players { player-id: player-id })) ERR_PLAYER_NOT_FOUND)
+        (let
+            (
+                (achievements (list ACHIEVEMENT_FIRST_SCORE ACHIEVEMENT_SCORE_100 ACHIEVEMENT_SCORE_1000 ACHIEVEMENT_VETERAN ACHIEVEMENT_CHAMPION ACHIEVEMENT_PROLIFIC))
+                (achievement-count (fold count-player-achievement achievements { player-id: player-id, count: u0 }))
+            )
+            (ok (get count achievement-count))
+        )
+    )
+)
+
+(define-private (count-player-achievement (achievement-id uint) (context { player-id: uint, count: uint }))
+    (let
+        (
+            (player-id (get player-id context))
+            (current-count (get count context))
+        )
+        (if (has-player-achievement player-id achievement-id)
+            { player-id: player-id, count: (+ current-count u1) }
+            context
+        )
+    )
+)
+
+(define-read-only (get-total-achievement-types)
+    (ok u6)
 )
