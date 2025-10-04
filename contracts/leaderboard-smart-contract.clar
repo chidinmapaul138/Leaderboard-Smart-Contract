@@ -5,6 +5,8 @@
 (define-constant ERR_INVALID_OFFSET (err u104))
 (define-constant ERR_GAME_NOT_FOUND (err u105))
 (define-constant ERR_ACHIEVEMENT_NOT_FOUND (err u106))
+(define-constant ERR_SEASON_NOT_FOUND (err u107))
+(define-constant ERR_INVALID_DURATION (err u108))
 
 (define-constant ACHIEVEMENT_FIRST_SCORE u1)
 (define-constant ACHIEVEMENT_SCORE_100 u2)
@@ -19,6 +21,7 @@
 
 (define-data-var next-player-id uint u1)
 (define-data-var next-game-id uint u1)
+(define-data-var next-season-id uint u1)
 
 (define-map players
     { player-id: uint }
@@ -76,6 +79,37 @@
 (define-map achievement-holders
     { achievement-id: uint }
     { count: uint }
+)
+
+(define-map seasons
+    { game-id: uint, season-id: uint }
+    {
+        start-block: uint,
+        end-block: uint,
+        duration-blocks: uint,
+        active: bool,
+        winner-id: (optional uint),
+        winner-score: uint
+    }
+)
+
+(define-map game-current-season
+    { game-id: uint }
+    { season-id: uint }
+)
+
+(define-map season-scores
+    { game-id: uint, season-id: uint, player-id: uint }
+    {
+        score: uint,
+        submitted-at: uint,
+        rank: uint
+    }
+)
+
+(define-map season-leaderboard
+    { game-id: uint, season-id: uint, rank: uint }
+    { player-id: uint }
 )
 
 (define-private (get-block-height)
@@ -603,4 +637,201 @@
 
 (define-read-only (get-total-achievement-types)
     (ok u6)
+)
+
+(define-public (create-season (game-id uint) (duration-blocks uint))
+    (let
+        (
+            (game-info (map-get? games { game-id: game-id }))
+            (season-id (var-get next-season-id))
+            (current-block (get-block-height))
+        )
+        (asserts! (is-some game-info) ERR_GAME_NOT_FOUND)
+        (asserts! (is-eq tx-sender (get creator (unwrap! game-info ERR_GAME_NOT_FOUND))) ERR_UNAUTHORIZED)
+        (asserts! (> duration-blocks u0) ERR_INVALID_DURATION)
+        
+        (map-set seasons
+            { game-id: game-id, season-id: season-id }
+            {
+                start-block: current-block,
+                end-block: (+ current-block duration-blocks),
+                duration-blocks: duration-blocks,
+                active: true,
+                winner-id: none,
+                winner-score: u0
+            }
+        )
+        
+        (map-set game-current-season
+            { game-id: game-id }
+            { season-id: season-id }
+        )
+        
+        (var-set next-season-id (+ season-id u1))
+        (ok season-id)
+    )
+)
+
+(define-public (submit-season-score (game-id uint) (score uint))
+    (let
+        (
+            (caller tx-sender)
+            (player-lookup (map-get? player-addresses { address: caller }))
+            (current-season-info (map-get? game-current-season { game-id: game-id }))
+        )
+        (asserts! (is-some player-lookup) ERR_UNAUTHORIZED)
+        (asserts! (is-some current-season-info) ERR_SEASON_NOT_FOUND)
+        (asserts! (> score u0) ERR_INVALID_SCORE)
+        
+        (let
+            (
+                (player-id (get player-id (unwrap! player-lookup ERR_UNAUTHORIZED)))
+                (season-id (get season-id (unwrap! current-season-info ERR_SEASON_NOT_FOUND)))
+                (season-info (unwrap! (map-get? seasons { game-id: game-id, season-id: season-id }) ERR_SEASON_NOT_FOUND))
+                (current-block (get-block-height))
+            )
+            (asserts! (get active season-info) ERR_SEASON_NOT_FOUND)
+            (asserts! (<= current-block (get end-block season-info)) ERR_SEASON_NOT_FOUND)
+            
+            (let
+                (
+                    (existing-score (map-get? season-scores { game-id: game-id, season-id: season-id, player-id: player-id }))
+                )
+                (if (is-some existing-score)
+                    (let
+                        (
+                            (old-score (get score (unwrap! existing-score ERR_PLAYER_NOT_FOUND)))
+                        )
+                        (if (> score old-score)
+                            (begin
+                                (map-set season-scores
+                                    { game-id: game-id, season-id: season-id, player-id: player-id }
+                                    {
+                                        score: score,
+                                        submitted-at: current-block,
+                                        rank: u0
+                                    }
+                                )
+                                (ok true)
+                            )
+                            (ok false)
+                        )
+                    )
+                    (begin
+                        (map-set season-scores
+                            { game-id: game-id, season-id: season-id, player-id: player-id }
+                            {
+                                score: score,
+                                submitted-at: current-block,
+                                rank: u0
+                            }
+                        )
+                        (ok true)
+                    )
+                )
+            )
+        )
+    )
+)
+
+(define-public (end-season (game-id uint) (season-id uint) (winner-id uint))
+    (let
+        (
+            (game-info (map-get? games { game-id: game-id }))
+            (season-info (map-get? seasons { game-id: game-id, season-id: season-id }))
+        )
+        (asserts! (is-some game-info) ERR_GAME_NOT_FOUND)
+        (asserts! (is-some season-info) ERR_SEASON_NOT_FOUND)
+        (asserts! (is-eq tx-sender (get creator (unwrap! game-info ERR_GAME_NOT_FOUND))) ERR_UNAUTHORIZED)
+        
+        (let
+            (
+                (season-data (unwrap! season-info ERR_SEASON_NOT_FOUND))
+                (winner-score-info (map-get? season-scores { game-id: game-id, season-id: season-id, player-id: winner-id }))
+            )
+            (asserts! (get active season-data) ERR_SEASON_NOT_FOUND)
+            (asserts! (is-some winner-score-info) ERR_PLAYER_NOT_FOUND)
+            
+            (map-set seasons
+                { game-id: game-id, season-id: season-id }
+                (merge season-data {
+                    active: false,
+                    winner-id: (some winner-id),
+                    winner-score: (get score (unwrap! winner-score-info ERR_PLAYER_NOT_FOUND))
+                })
+            )
+            (ok true)
+        )
+    )
+)
+
+(define-read-only (get-season-info (game-id uint) (season-id uint))
+    (map-get? seasons { game-id: game-id, season-id: season-id })
+)
+
+(define-read-only (get-current-season (game-id uint))
+    (match (map-get? game-current-season { game-id: game-id })
+        season-info (let
+            (
+                (season-id (get season-id season-info))
+            )
+            (ok (map-get? seasons { game-id: game-id, season-id: season-id }))
+        )
+        ERR_SEASON_NOT_FOUND
+    )
+)
+
+(define-read-only (get-season-score (game-id uint) (season-id uint) (player-id uint))
+    (map-get? season-scores { game-id: game-id, season-id: season-id, player-id: player-id })
+)
+
+(define-read-only (get-season-winner (game-id uint) (season-id uint))
+    (match (map-get? seasons { game-id: game-id, season-id: season-id })
+        season-info (ok {
+            winner-id: (get winner-id season-info),
+            winner-score: (get winner-score season-info),
+            active: (get active season-info)
+        })
+        ERR_SEASON_NOT_FOUND
+    )
+)
+
+(define-read-only (is-season-active (game-id uint) (season-id uint))
+    (match (map-get? seasons { game-id: game-id, season-id: season-id })
+        season-info (let
+            (
+                (current-block (get-block-height))
+                (end-block (get end-block season-info))
+            )
+            (ok (and (get active season-info) (<= current-block end-block)))
+        )
+        ERR_SEASON_NOT_FOUND
+    )
+)
+
+(define-read-only (get-season-time-remaining (game-id uint) (season-id uint))
+    (match (map-get? seasons { game-id: game-id, season-id: season-id })
+        season-info (let
+            (
+                (current-block (get-block-height))
+                (end-block (get end-block season-info))
+            )
+            (if (> end-block current-block)
+                (ok (- end-block current-block))
+                (ok u0)
+            )
+        )
+        ERR_SEASON_NOT_FOUND
+    )
+)
+
+(define-read-only (get-player-season-rank (game-id uint) (season-id uint) (player-id uint))
+    (match (map-get? season-scores { game-id: game-id, season-id: season-id, player-id: player-id })
+        score-info (ok (get rank score-info))
+        ERR_PLAYER_NOT_FOUND
+    )
+)
+
+(define-read-only (get-total-seasons)
+    (- (var-get next-season-id) u1)
 )
