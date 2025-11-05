@@ -18,6 +18,7 @@
 (define-constant CONTRACT_OWNER tx-sender)
 (define-constant MAX_LEADERBOARD_SIZE u50)
 (define-constant MAX_PLAYERS u100)
+ (define-constant PAGE_SIZE u10)
 
 (define-data-var next-player-id uint u1)
 (define-data-var next-game-id uint u1)
@@ -433,6 +434,31 @@
             (get-leaderboard-entry game-id u19)
             (get-leaderboard-entry game-id u20)
         ))
+    )
+)
+
+(define-read-only (get-leaderboard-page (game-id uint) (offset uint))
+    (let
+        (
+            (game-info (map-get? games { game-id: game-id }))
+            (max-offset (- MAX_LEADERBOARD_SIZE PAGE_SIZE))
+        )
+        (begin
+            (asserts! (is-some game-info) ERR_GAME_NOT_FOUND)
+            (asserts! (<= offset max-offset) ERR_INVALID_OFFSET)
+            (ok (list
+                (get-leaderboard-entry game-id (+ offset u1))
+                (get-leaderboard-entry game-id (+ offset u2))
+                (get-leaderboard-entry game-id (+ offset u3))
+                (get-leaderboard-entry game-id (+ offset u4))
+                (get-leaderboard-entry game-id (+ offset u5))
+                (get-leaderboard-entry game-id (+ offset u6))
+                (get-leaderboard-entry game-id (+ offset u7))
+                (get-leaderboard-entry game-id (+ offset u8))
+                (get-leaderboard-entry game-id (+ offset u9))
+                (get-leaderboard-entry game-id (+ offset u10))
+            ))
+        )
     )
 )
 
