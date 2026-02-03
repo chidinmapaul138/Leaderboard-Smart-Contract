@@ -895,3 +895,101 @@
         )
     )
 )
+
+;; Tipping System Constants
+(define-constant ERR_INVALID_TIP_AMOUNT (err u200))
+(define-constant ERR_CANNOT_TIP_SELF (err u201))
+
+;; Tipping Data Maps
+(define-map player-tips
+    { player-id: uint }
+    { total-received: uint, total-sent: uint }
+)
+
+(define-map game-tips
+    { game-id: uint }
+    { total-received: uint }
+)
+
+;; Tipping Public Functions
+(define-public (tip-player (recipient-id uint) (amount uint))
+    (let
+        (
+            (sender tx-sender)
+            (recipient-info (unwrap! (map-get? players { player-id: recipient-id }) ERR_PLAYER_NOT_FOUND))
+            (recipient-addr (get address recipient-info))
+            (sender-info (map-get? player-addresses { address: sender }))
+        )
+        (asserts! (> amount u0) ERR_INVALID_TIP_AMOUNT)
+        (asserts! (not (is-eq sender recipient-addr)) ERR_CANNOT_TIP_SELF)
+        
+        (try! (stx-transfer? amount sender recipient-addr))
+        
+        (map-set player-tips
+            { player-id: recipient-id }
+            { 
+                total-received: (+ (get total-received (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: recipient-id }))) amount),
+                total-sent: (get total-sent (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: recipient-id })))
+            }
+        )
+        
+        (match sender-info
+            s-info (let ((sender-id (get player-id s-info)))
+                (map-set player-tips
+                    { player-id: sender-id }
+                    {
+                        total-received: (get total-received (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: sender-id }))),
+                        total-sent: (+ (get total-sent (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: sender-id }))) amount)
+                    }
+                )
+            )
+            true
+        )
+        
+        (ok true)
+    )
+)
+
+(define-public (tip-game-creator (game-id uint) (amount uint))
+    (let
+        (
+            (sender tx-sender)
+            (game-info (unwrap! (map-get? games { game-id: game-id }) ERR_GAME_NOT_FOUND))
+            (creator-addr (get creator game-info))
+            (sender-info (map-get? player-addresses { address: sender }))
+        )
+        (asserts! (> amount u0) ERR_INVALID_TIP_AMOUNT)
+        (asserts! (not (is-eq sender creator-addr)) ERR_CANNOT_TIP_SELF)
+        
+        (try! (stx-transfer? amount sender creator-addr))
+        
+        (map-set game-tips
+            { game-id: game-id }
+            { total-received: (+ (get total-received (default-to { total-received: u0 } (map-get? game-tips { game-id: game-id }))) amount) }
+        )
+        
+        (match sender-info
+            s-info (let ((sender-id (get player-id s-info)))
+                (map-set player-tips
+                    { player-id: sender-id }
+                    {
+                        total-received: (get total-received (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: sender-id }))),
+                        total-sent: (+ (get total-sent (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: sender-id }))) amount)
+                    }
+                )
+            )
+            true
+        )
+        
+        (ok true)
+    )
+)
+
+(define-read-only (get-player-tip-stats (player-id uint))
+    (default-to { total-received: u0, total-sent: u0 } (map-get? player-tips { player-id: player-id }))
+)
+
+(define-read-only (get-game-tip-stats (game-id uint))
+    (default-to { total-received: u0 } (map-get? game-tips { game-id: game-id }))
+)
+
